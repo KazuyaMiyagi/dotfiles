@@ -2,14 +2,6 @@
   "env": {
     "API_TIMEOUT_MS": "600000"
   },
-  "permissions": {
-    "ask": [
-      "Bash(git push:*)",
-      "Bash(gh pr comment:*)",
-      "Bash(gh pr review:*)",
-      "Bash(gh issue comment:*)"
-    ]
-  },
   "hooks": {
     "Notification": [
       {
