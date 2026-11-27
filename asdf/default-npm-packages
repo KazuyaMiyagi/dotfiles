@@ -4,6 +4,7 @@
 @google/gemini-cli
 @openai/codex
 @textlint-ja/textlint-rule-preset-ai-writing
+difit
 eslint
 markdownlint-cli2
 prettier
