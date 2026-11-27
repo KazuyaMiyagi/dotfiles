@@ -245,6 +245,10 @@ function __vim_lsp_server_is_current() {
 function __agent_skills_install() {
     # <source>:<skill> の形で書く。
     local skills=(
+        # ランサムウェア対策を検討するときだけ使うので、常には入れない。
+        # aws-samples/sample-fsi-reference-architecture-jp:fsi-ransomware-detect
+        # aws-samples/sample-fsi-reference-architecture-jp:fsi-ransomware-overview
+        # aws-samples/sample-fsi-reference-architecture-jp:fsi-ransomware-protect
         cloudflare/security-audit-skill:security-audit
         github/gh-stack:gh-stack
     )
