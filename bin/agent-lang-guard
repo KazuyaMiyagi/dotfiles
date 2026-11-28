@@ -1,0 +1,121 @@
+#! /usr/bin/env bash
+
+set -e -u -o pipefail
+
+# エージェントの Stop hook。
+# 日本語で話しかけられたのに応答がほとんど英語のときは、応答を終えさせずに日本語で書き直させる。
+#
+# --client で呼び出し元（claude / codex）を受け取り、省略時は何もしない。
+
+# 英字がこれより少ない応答は、OK やコミットのハッシュだけのことが多いので止めない
+MIN_LATIN=20
+readonly MIN_LATIN
+
+# ユーザーの発言は短いので応答より少なくする。ok だけの発言は英語とみなさない
+MIN_LATIN_PROMPT=10
+readonly MIN_LATIN_PROMPT
+
+# 日本語が 1 文字も無いかで見ると、英語の文に日本語の Issue のタイトルが混ざっただけで日本語とみなしてしまう。
+# 日本語の文は助詞や語尾にひらがなが多いので、ひらがなと英字のうち、ひらがなが占める割合で見る
+MAX_HIRAGANA_PERCENT=10
+readonly MAX_HIRAGANA_PERCENT
+
+function usage() {
+    local COMMAND="agent-lang-guard"
+    readonly COMMAND
+    cat <<- HEREDOC
+		Usage: ${COMMAND} --client <claude|codex>
+
+		Stop hook that reads the hook input from stdin.
+	HEREDOC
+}
+
+function __validate() {
+    case "${CLIENT}" in
+        claude | codex) ;;
+        *)
+            echo "Error: unknown client: ${CLIENT}" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+}
+
+# コード・URL・タグ・system-reminder の中の文字は、書き手の言葉ではないので数えない。
+# 出力は「ひらがなの数<TAB>英字の数」
+function __count_letters() {
+    perl -CSD -Mutf8 -0777 -ne '
+        s/<system-reminder>.*?<\/system-reminder>//gs;
+        s/^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[^\n]*$|\z)//gms;
+        s/(`+).+?\1//g;
+        s{https?://\S+}{}g;
+        s/<[^<>\n]+>//g;
+        my $hiragana = () = /\p{Hiragana}/g;
+        my $latin = () = /[A-Za-z]/g;
+        print "$hiragana\t$latin\n";
+    '
+}
+
+# ツールの結果や、ユーザーが打っていないメタ情報は飛ばし、最後に打たれた文だけを取る。
+# Claude Code は type が user の行に、Codex は role が user の response_item に発言を書く。
+# Codex は AGENTS.md と環境の情報も role が user の行に書くので、その中身で見分けて除く
+function __last_user_prompt() {
+    local transcript="${1}"
+    [[ -n "${transcript}" && -f "${transcript}" ]] || return 0
+    jq -rn '
+        def texts: [.[]? | select(.type == "text" or .type == "input_text") | .text
+            | select(startswith("# AGENTS.md instructions") or startswith("<environment_context>") | not)];
+        reduce inputs as $e (null;
+            (if $e.type == "user" and ($e.isMeta | not) then $e.message.content
+            elif $e.type == "response_item" and $e.payload.type == "message" and $e.payload.role == "user" then $e.payload.content
+            else null end) as $c
+            | if ($c | type) == "string" then $c
+            elif ($c | type) == "array" and ($c | texts | length > 0) then $c | texts | join("\n")
+            else . end
+        ) // empty
+    ' < "${transcript}" 2> /dev/null || true
+}
+
+function __is_english() {
+    local text="${1}" min_latin="${2}"
+    local hiragana latin
+    IFS=$'\t' read -r hiragana latin < <(__count_letters <<< "${text}")
+    ((latin >= min_latin && hiragana * 100 < (hiragana + latin) * MAX_HIRAGANA_PERCENT))
+}
+
+function agent_lang_guard() {
+    __validate
+
+    local input message
+    input="$(cat)"
+
+    # 書き直した応答でもう一度止めると、止め続けてしまう
+    if [[ "$(jq -r '.stop_hook_active // false' <<< "${input}")" == "true" ]]; then
+        return
+    fi
+
+    message="$(jq -r '.last_assistant_message // empty' <<< "${input}")"
+    if [[ -z "${message}" ]] || ! __is_english "${message}" "${MIN_LATIN}"; then
+        return
+    fi
+
+    local prompt
+    prompt="$(__last_user_prompt "$(jq -r '.transcript_path // empty' <<< "${input}")")"
+    if [[ -n "${prompt}" ]] && __is_english "${prompt}" "${MIN_LATIN_PROMPT}"; then
+        return
+    fi
+
+    jq -n '{
+        decision: "block",
+        reason: "The last response is written mostly in English, but the user writes in Japanese. Rewrite the whole response in Japanese, following the response style in CLAUDE.md. Keep code, commands, and identifiers as they are. If the user asked for English text, put the English part in a code block and add a short note in Japanese around it; text in code blocks is not counted."
+    }'
+}
+
+if [[ "${1:-""}" != "--client" ]]; then
+    exit 0
+fi
+
+CLIENT="${2:-""}"
+readonly CLIENT
+
+agent_lang_guard

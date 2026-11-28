@@ -24,6 +24,10 @@
           {
             "type": "command",
             "command": "agent-status-hint --client codex"
+          },
+          {
+            "type": "command",
+            "command": "agent-lang-guard --client codex"
           }
         ]
       }
