@@ -112,6 +112,23 @@ PR 本文・Issue 本文・コメント・コミットメッセージは、
 「Issue が決めていること」と「自分が決めたこと」を分けて書くと、
 レビューアーがどこを見ればよいか判断しやすい。
 
+## 実装後の確認
+
+コードを変更し終えたらコミットし、ブランチ名と差分を開く tig のコマンドを添えて、ユーザーにレビューを頼む。
+
+- レビューを頼む前に `git fetch origin` と `git rebase origin/main` をして、実装中に進んだ `origin/main` に追いつく
+- 次の形で頼む（worktree で作業していないときは `-C` を外す）
+
+  ````markdown
+  ブランチ `<branch>` のレビューをお願いします
+
+  ```bash
+  tig -C <worktree のパス> origin/main..<branch>
+  ```
+  ````
+
+- 返ってきた指摘は、push する前なので、指摘を受けたコミットに amend（または fixup して autosquash）して直す
+
 ## Git コミットメッセージ
 
 Conventional Commits 形式を使用する。
