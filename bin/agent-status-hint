@@ -1,0 +1,193 @@
+#! /usr/bin/env bash
+
+set -e -u -o pipefail
+
+# エージェントの Stop hook。
+# 「進捗」「判断待ち」「実行してほしいコマンド」「進行中」の節を表示する。
+# 応答を流し読みしても、ユーザーが次にすることとエージェントが進めていることを見落とさないようにする。
+#
+# 節は、エージェントが --write でセッションごとのファイルに書いたものを読み、表示したら消す。
+# 本文に書くと、表示と本文で同じ内容が 2 度出る。
+# ファイルが無いときは、直前の応答の本文から拾う。Codex ではセッションの ID を読めず、本文に書くため。
+#
+# --client で呼び出し元（claude / codex）を受け取り、省略時は何もしない。
+# --demo を付けると、応答の中身にかかわらず全部の節を埋めた見本を出す（表示の確認用）
+
+# サンドボックスなどで Bash ツールの TMPDIR が書き換わっても、hook と同じ場所を指すよう getconf で引く。
+# getconf で引けない Linux では、ほかのユーザーも書ける /tmp ではなく、ユーザーごとの場所に置く
+STATUS_DIR="$(getconf DARWIN_USER_TEMP_DIR 2> /dev/null || echo "${XDG_RUNTIME_DIR:-${HOME}/.cache}/")agent-status-hint"
+readonly STATUS_DIR
+
+function usage() {
+    local COMMAND="agent-status-hint"
+    readonly COMMAND
+    cat <<- HEREDOC
+		Usage:
+		  ${COMMAND} --client <claude|codex> [--demo]
+		  ${COMMAND} --write
+
+		With --client, run as a Stop hook that reads the hook input from stdin.
+		With --demo, show every section regardless of the input.
+		With --write, save the sections read from stdin for the current Claude Code session.
+	HEREDOC
+}
+
+function __validate() {
+    case "${CLIENT}" in
+        claude | codex) ;;
+        *)
+            echo "Error: unknown client: ${CLIENT}" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+}
+
+# 見出しは行頭の「<見出し>:」だけを拾う。本文の途中で見出しの言葉に触れても拾わないよう、
+# コードブロックの中の行は見出しとして扱わない。
+# 同じ見出しが何度か出たら、応答の最後にあるはずの後のものを採る。
+# 「なし」だけの節と空の節は出さない
+function __extract() {
+    perl -CSD -Mutf8 -0777 -ne '
+        my @labels = ("進捗", "判断待ち", "実行してほしいコマンド", "進行中");
+        my $label_re = join "|", @labels;
+        my (%sections, $current, $fence);
+        # 書いた内容のエスケープシーケンスで端末の表示を崩さないよう、タブ以外の制御文字を除いてから色を付ける
+        s/[\x00-\x08\x0b-\x1f\x7f-\x9f]//g;
+        for my $line (split /\n/) {
+            if (!defined $fence && $line =~ /^(?:\*\*)?($label_re)(?:\*\*)?\s*[:：]\s*(.*)$/) {
+                $current = $1;
+                $sections{$current} = [];
+                push @{$sections{$current}}, $2 if length $2;
+                next;
+            }
+            if ($line =~ /^[ \t]*(`{3,}|~{3,})/) {
+                if (!defined $fence) { $fence = $1 } elsif ($line =~ /^[ \t]*\Q$fence\E\s*$/) { undef $fence }
+                next;
+            }
+            push @{$sections{$current}}, $line if defined $current;
+        }
+
+        # 色は GitHub のダークテーマの値に合わせる
+        # 進捗は項目の頭の ✅ と ⬜ で見分けられるので、見出しにアイコンも色も付けない
+        my %style = (
+            "進捗"                   => ["", ""],
+            "判断待ち"               => ["\x{1F4A1}", "210;153;34"],
+            "実行してほしいコマンド" => ["\x{1F4CB}", "63;185;80"],
+            "進行中"                 => ["\x{23F3}", "121;192;255"],
+        );
+        my $dim = "\e[38;2;145;152;161m";
+        my $code = "\e[38;2;165;214;255m";
+        my $reset = "\e[0m";
+        my $out = "";
+        for my $label (@labels) {
+            next unless $sections{$label};
+            my @lines = grep { /\S/ } @{$sections{$label}};
+            next if !@lines || (@lines == 1 && $lines[0] =~ /^\s*(?:-\s*)?なし\s*$/);
+            my ($icon, $rgb) = @{$style{$label}};
+            my $color = length $rgb ? "\e[38;2;${rgb}m" : "";
+            $out .= "\n" if length $out;
+            $out .= (length $icon ? "${icon} " : "") . "${color}\e[1m${label}${reset}\n";
+            for (@lines) {
+                # コマンドはコードブロックから来るので、バッククォートの置き換えをせずにそのまま強調する
+                if ($label eq "実行してほしいコマンド" && !/^\s*-\s/) {
+                    s/^\s+//;
+                    $out .= "   ${color}\$${reset} \e[1m$_${reset}\n";
+                    next;
+                }
+                s/`([^`]+)`/${code}$1${reset}/g;
+                if ($label eq "進捗" && s/^\s*-\s+\[([ xX])\]\s*//) {
+                    my $mark = $1 eq " " ? "\x{2B1C}" : "\x{2705}";
+                    $out .= "   $mark $_\n";
+                } elsif (s/^\s*-\s+//) {
+                    $out .= "   ${dim}•${reset} $_\n";
+                } else {
+                    s/^\s+//;
+                    $out .= "     $_\n";
+                }
+            }
+        }
+        print $out;
+    ' <<< "${MESSAGE}"
+}
+
+function __write() {
+    local session_id="${CLAUDE_CODE_SESSION_ID:-""}"
+    if [[ -z "${session_id}" ]]; then
+        echo "Error: CLAUDE_CODE_SESSION_ID is not set" >&2
+        exit 1
+    fi
+    umask 077
+    mkdir -p "${STATUS_DIR}"
+    cat > "${STATUS_DIR}/${session_id}.md"
+}
+
+# 表示した節が次の応答で再び出ないよう、読んだら消す
+function __read_status_file() {
+    local session_id="${1}"
+    local file="${STATUS_DIR}/${session_id}.md"
+    [[ -n "${session_id}" && -f "${file}" ]] || return 1
+    cat "${file}"
+    rm -f "${file}"
+}
+
+function __demo_message() {
+    cat <<- 'HEREDOC'
+		進捗:
+
+		- [x] フックの本体を書く
+		- [ ] `CLAUDE.md` を直す
+
+		判断待ち:
+
+		- push してよいか
+
+		実行してほしいコマンド:
+
+		```bash
+		tig origin/main..main
+		```
+
+		進行中:
+
+		- PR のコメントと CI を見張っている
+	HEREDOC
+}
+
+function agent_status_hint() {
+    __validate
+
+    local input session_id
+    input="$(cat)"
+    session_id="$(jq -r '.session_id // empty' <<< "${input}")"
+
+    if [[ "${MODE}" == "--demo" ]]; then
+        MESSAGE="$(__demo_message)"
+    elif ! MESSAGE="$(__read_status_file "${session_id}")"; then
+        # transcript は Stop hook の時点で最後の応答が書き込まれていないことがあるので読まない
+        MESSAGE="$(jq -r '.last_assistant_message // empty' <<< "${input}")"
+    fi
+    readonly MESSAGE
+
+    local status
+    status="$(__extract)"
+    if [[ -z "${status}" ]]; then
+        return
+    fi
+
+    # 先頭で改行して、1 件目が「Stop says:」と同じ行に続かないようにする
+    jq -n --arg status "${status}" '{systemMessage: ("\n" + $status)}'
+}
+
+case "${1:-""}" in
+    --write)
+        __write
+        ;;
+    --client)
+        CLIENT="${2:-""}"
+        readonly CLIENT
+        MODE="${3:-""}"
+        readonly MODE
+        agent_status_hint
+        ;;
+esac

@@ -20,6 +20,10 @@
           {
             "type": "command",
             "command": "agent-ref-hint --client codex"
+          },
+          {
+            "type": "command",
+            "command": "agent-status-hint --client codex"
           }
         ]
       }
