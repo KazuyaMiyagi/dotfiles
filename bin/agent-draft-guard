@@ -1,0 +1,65 @@
+#! /usr/bin/env bash
+
+set -e -u -o pipefail
+
+# エージェントの PreToolUse hook。
+# gh pr create を --draft なしで実行しようとしたら止め、それ以外は何も返さずに通す。
+
+function usage() {
+    local COMMAND="agent-draft-guard"
+    readonly COMMAND
+    cat <<- HEREDOC
+		Usage: ${COMMAND} --client <claude|codex>
+
+		PreToolUse hook that reads the hook input from stdin.
+	HEREDOC
+}
+
+function __validate() {
+    case "${CLIENT}" in
+        claude | codex) ;;
+        *)
+            echo "Error: unknown client: ${CLIENT}" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+}
+
+function __deny() {
+    local reason="${1}"
+    jq -n --arg reason "${reason}" '{
+        hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: $reason
+        }
+    }'
+    exit 0
+}
+
+function __is_creating_ready_pr() {
+    local command="${1}"
+    grep -Eq '(^|[;&|(][[:space:]]*)gh[[:space:]]+pr[[:space:]]+create([[:space:]]|$)' <<< "${command}" \
+        && ! grep -Eq '[[:space:]](--draft|-d)([[:space:]=]|$)' <<< "${command}"
+}
+
+function agent_draft_guard() {
+    __validate
+
+    local command
+    command="$(jq -r '.tool_input.command // empty')"
+
+    if __is_creating_ready_pr "${command}"; then
+        __deny "Create pull requests as drafts: add --draft to gh pr create"
+    fi
+}
+
+if [[ "${1:-""}" != "--client" ]]; then
+    exit 0
+fi
+
+CLIENT="${2:-""}"
+readonly CLIENT
+
+agent_draft_guard
