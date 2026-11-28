@@ -4,7 +4,7 @@
     "enabled": true
   },
   "font": "Hack Nerd Font Mono",
-  "font_size": 16,
+  "font_size": 15,
   "font_ligatures": false,
   "terminal_line_height": 1,
   "terminal_cell_width": 1,
