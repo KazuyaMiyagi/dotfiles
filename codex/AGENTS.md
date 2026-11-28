@@ -29,6 +29,22 @@ Issue や PR は番号だけで呼ばず、タイトル（または内容の要�
 
 ## 着手前の確認
 
+Issue を渡されたら、本文だけでなく全コメントと関連する PR を読んでから着手する。
+
+```bash
+gh issue view <issue> --json title,body,comments
+gh api repos/<owner>/<repo>/issues/<番号>/timeline --paginate \
+  --jq '[.[] | select(.event == "cross-referenced")
+    | .source.issue | select(.pull_request) | .html_url] | unique'
+```
+
+- 要件や仕様の変更は、コメントで足されていることが多い
+- `--comments` ではなく `--json` で取る。
+  `--comments` は非対話の環境で出力が空になることがある
+- timeline の `cross-referenced` は、PR 本文に Issue の URL を貼っただけのものも拾う。
+  `Closes` などのキーワードが無い PR も漏らさない
+- 関連する PR は `gh pr view <url> --json state,isDraft,headRefName` で状態を見て、作業が重ならないか確かめる
+
 Issue や仕様をもとに実装するときは、コードを書く前に次を洗い出してユーザーに示す。
 
 - Issue の「未確定・要確認」などに挙がっている事項と、その解消状況
