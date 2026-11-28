@@ -4,7 +4,7 @@ set -e -u -o pipefail
 
 # エージェントの PreToolUse hook。
 # 次の Bash コマンドのときだけ承認ダイアログを出し、それ以外は何も返さずに通す。
-#   - gh api でのコメント・レビューの投稿（読むだけの gh api は通す）
+#   - コメント・レビュー・返信・resolve の投稿（gh pr comment・gh pr review・gh api。読むだけのものは通す）
 #   - レビュー依頼済みの PR のブランチでの rebase / amend / force push
 #
 # --client で呼び出し元（claude / codex）を受け取り、省略時は何もしない。
@@ -48,10 +48,29 @@ function __ask() {
     exit 0
 }
 
-# gh api は読み取りにも使うので、本文を送るか POST/PATCH するものだけを投稿とみなす
 function __is_posting() {
     local command="${1}"
-    grep -Eq '(^|[;&|(][[:space:]]*)gh[[:space:]]+api[[:space:]]' <<< "${command}" \
+    local gh='(^|[;&|(][[:space:]]*)gh[[:space:]]+'
+
+    if grep -Eq "${gh}(pr|issue)[[:space:]]+comment([[:space:]]|$)" <<< "${command}"; then
+        return 0
+    fi
+
+    # 本文の無い --approve は通す。中身の変わらない PR を聞かずに承認し直す運用があるため
+    if grep -Eq "${gh}pr[[:space:]]+review([[:space:]]|$)" <<< "${command}" \
+        && grep -Eq '[[:space:]](--comment|-c|--request-changes|-r|--body|-b|--body-file|-F)([[:space:]=]|$)' <<< "${command}"; then
+        return 0
+    fi
+
+    # 返信・レビュー・resolve の mutation だけを投稿とみなす。
+    # requestCopilotCodeReview のように、確認なしで出してよい mutation もあるため
+    if grep -Eq "${gh}api[[:space:]]+graphql" <<< "${command}" \
+        && grep -Eq '(add|update)[A-Za-z]*(Comment|Reply)|addPullRequestReview(Thread)?[^A-Za-z]|submitPullRequestReview|(un)?resolveReviewThread' <<< "${command}"; then
+        return 0
+    fi
+
+    # REST の gh api は読み取りにも使うので、本文を送るか POST/PATCH するものだけを投稿とみなす
+    grep -Eq "${gh}api[[:space:]]" <<< "${command}" \
         && grep -Eq '(comments|reviews|replies)' <<< "${command}" \
         && grep -Eq '((-f|-F|--field|--raw-field)[[:space:]=]+body=|(-X|--method)[[:space:]=]*(POST|PATCH))' <<< "${command}"
 }
@@ -71,7 +90,7 @@ function agent_review_guard() {
     cwd="$(jq -r '.cwd // empty' <<< "${input}")"
 
     if __is_posting "${command}"; then
-        __ask "Posting a comment or review with gh api"
+        __ask "Posting a comment, review, reply, or thread resolution"
     fi
 
     if ! __is_rewriting_history "${command}"; then
