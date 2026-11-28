@@ -251,8 +251,6 @@ function __agent_skills_install() {
         # aws-samples/sample-fsi-reference-architecture-jp:fsi-ransomware-protect
         cloudflare/security-audit-skill:security-audit
         github/gh-stack:gh-stack
-        yoshiko-pg/difit:difit
-        yoshiko-pg/difit:difit-review
     )
     local installed entry
 
