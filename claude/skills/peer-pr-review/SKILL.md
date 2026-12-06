@@ -4,7 +4,7 @@ description: >-
   PR の URL を渡されてレビューする時に使用。
   作業ディレクトリのリポジトリの PR は自分でレビューし、ほかのリポジトリの PR は
   リポジトリごとにコーディングエージェント（既定は claude）をピアとして起動し、レビューを任せる。
-  ピアを起動できるのは Herdr app・herdr（TUI 版）・WezTerm の中で、それ以外ではすべての PR を自分でレビューする。
+  ピアを起動できるのは Herdr app・herdr（TUI 版）・Rex・WezTerm の中で、それ以外ではすべての PR を自分でレビューする。
   結果のまとめ方、承認と CI の再実行の分担、コンテナイメージを更新する PR の動作確認、ピアの片付けを含む。
   「レビューして」と PR を渡された時や、「ピアでレビューを依頼して」と言われた時にトリガーする。
 ---
@@ -264,6 +264,34 @@ Ghostty にはペインを外から操作する CLI がないため、ピアに�
   状態は `herdr agent get <名前>` で確かめる
 - キーを送る：`herdr agent send-keys <名前> down` のあと `enter`
 - 片付ける：`herdr tab close <tab_id>` で、自分が開いたタブを閉じる
+
+### Rex
+
+判定：`test -n "${REX_BLOCK:-}"`
+
+使い方は `rex __internal skill --feature-session-naming=false` が出すガイドと、各コマンドのヘルプで確かめる。
+CLI ではタブを window、ペインを block と呼ぶ。
+
+- ピアを起動する：自分のセッションにタブを開いて起動し、タブ名をピアの名前にする。
+  `--focus=false` を付け、ユーザーが見ている画面を切り替えない。
+  `rex new` で別のセッションを作っても、アプリのタブに出るので、画面から隠せはしない。
+  返ってきた JSON の `window_id` と `block_ids[0]` を控える
+
+  ```bash
+  rex window new "<ピアの名前>" -c <リポジトリのパス> --focus=false --env PATH --json \
+    -- <agent>
+  ```
+
+  `--env PATH` を付けて、自分の PATH を渡す。
+  ピアが claude なら、`<agent>` を `claude -n "<ピアの名前>"` にして、`ListAgents` に出る名前をそろえる
+
+- 画面を読む：`rex capture -b <block> --trim --unwrap | tail -n 40`。
+  ピアの状態は画面から読み取るしかない
+- キーを送る：`rex send-key -b <block> down` のあと `rex send-key -b <block> enter`
+- 依頼を送る：`rex send -b <block> "<依頼>"` のあと `rex send-key -b <block> enter`
+- 結果を返してもらう：ピアから自分のペインへ入力を送らせると、自分の作業中の入力と混ざる。
+  WezTerm と同じく、結果をスクラッチパッドの `peer-<ピアの名前>.md` に書いてもらう
+- 片付ける：`rex window close <window_id>`
 
 ### WezTerm
 

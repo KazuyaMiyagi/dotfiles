@@ -428,6 +428,28 @@ herdr-app do tab.new --name "<タブ名>" --folder <リポジトリのパス> \
 - タブは `herdr-app do tab.close --id <タブ> --confirmed true` で閉じる
 - `herdr-core run --bg` で動かした端末は `herdr-core kill <端末>` で止める
 
+## Rex で別の作業を任せる
+
+Rex の中で動いているとき（`REX_BLOCK` があるとき）は、ピアを自分のセッションのタブで起動する。
+`--focus=false` を付け、ユーザーが見ている画面を切り替えない。
+
+```bash
+rex window new "<名前>" -c <リポジトリのパス> --focus=false --env PATH --json \
+  -- claude -n "<名前>" "<依頼>"
+```
+
+- `--env PATH` を付けて、自分の PATH を渡す
+- `claude -n` で、`ListAgents` に出るセッション名をタブ名とそろえる
+- `rex new` で別のセッションを作っても、アプリのタブに出るので、画面から隠せはしない
+- 返ってきた JSON の `window_id` と `block_ids[0]` を控え、あとの操作に使う
+
+まとめ役の手順は Herdr app と同じで、使うコマンドだけが違う。
+
+- 画面を読む：`rex capture -b <block> --trim --unwrap`
+- 選択肢の答えを返す：`rex send-key -b <block> <キー>`
+- 文章の答えを返す：`rex send -b <block> "<文>"` のあと `rex send-key -b <block> enter`
+- 閉じる：`rex window close <window_id>`
+
 ## Issue / PR の参照記法
 
 PR 本文・Issue 本文・コメントで Issue や PR を参照するときは、
