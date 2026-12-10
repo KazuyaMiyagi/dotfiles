@@ -71,7 +71,8 @@
   "enabledPlugins": {
     "ruby-lsp@claude-plugins-official": true,
     "claude-security@claude-plugins-official": true,
-    "security-guidance@claude-plugins-official": true
+    "security-guidance@claude-plugins-official": true,
+    "sentry@anthropic-plugin-directory": true
   },
   "extraKnownMarketplaces": {
     "claude-plugins-official": {
