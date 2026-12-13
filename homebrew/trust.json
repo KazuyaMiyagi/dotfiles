@@ -1,10 +1,8 @@
 {
   "trustedformulae": [
     "fujiwara/tap/cfft",
-    "fujiwara/tap/tfstate-lookup",
     "k1low/tap/octocov",
-    "kayac/tap/ecspresso",
-    "kdash-rs/kdash/kdash"
+    "kayac/tap/ecspresso"
   ],
   "trustedcasks": [
     "https://github.com/jdx/jactionlint/jactionlint",
