@@ -42,6 +42,10 @@ function __resolve_tty() {
 function agent_osc_notify() {
     local title body device
 
+    if [[ -n "${AGENT_NOTIFY_MUTE:-}" ]]; then
+        exit 0
+    fi
+
     if [[ ${#} -ge 2 ]]; then
         title="${1}"
         body="${2}"

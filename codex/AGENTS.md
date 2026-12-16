@@ -383,12 +383,14 @@ PR を push したあとやレビューを依頼したあとに待つときは�
 ユーザーが自分で見たり話しかけたりするピアを頼まれたときだけ、Herdr app の新しいタブで起動する。
 
 ```bash
-herdr-core run --bg --name <名前> --cwd <リポジトリのパス> env PATH="$PATH" claude "<依頼>"
+herdr-core run --bg --name <名前> --cwd <リポジトリのパス> \
+  env PATH="$PATH" AGENT_NOTIFY_MUTE=1 claude "<依頼>"
 ```
 
 - `herdr-core run --bg` はタブを作らず、自分の子の端末として裏で動かす
 - `env PATH="$PATH"` を付けて、自分の PATH を渡す。
   付けないと herdr の PATH で動き、`~/.config/bin` のフックや asdf の node などが見つからない
+- `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める
 - 裏で動かした端末をあとからタブにするときは、
   `herdr-app do terminal.keep --terminal <端末> --place tab` を使う
 
@@ -439,10 +441,11 @@ Rex の中で動いているとき（`REX_BLOCK` があるとき）は、ピア�
 
 ```bash
 rex window new "<名前>" -c <リポジトリのパス> --focus=false --env PATH --json \
-  -- claude -n "<名前>" "<依頼>"
+  -- env AGENT_NOTIFY_MUTE=1 claude -n "<名前>" "<依頼>"
 ```
 
 - `--env PATH` を付けて、自分の PATH を渡す
+- `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める
 - `claude -n` で、`ListAgents` に出るセッション名をタブ名とそろえる
 - `rex new` で別のセッションを作っても、アプリのタブに出るので、画面から隠せはしない
 - 返ってきた JSON の `window_id` と `block_ids[0]` を控え、あとの操作に使う

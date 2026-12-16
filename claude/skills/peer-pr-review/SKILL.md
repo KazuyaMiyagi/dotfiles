@@ -227,12 +227,14 @@ Ghostty にはペインを外から操作する CLI がないため、ピアに�
   自分のセッションが終わると、子のピアも一緒に終わる
 
   ```bash
-  herdr-core run --bg --name "<ピアの名前>" --cwd <リポジトリのパス> env PATH="$PATH" <agent>
+  herdr-core run --bg --name "<ピアの名前>" --cwd <リポジトリのパス> \
+    env PATH="$PATH" AGENT_NOTIFY_MUTE=1 <agent>
   herdr-core wait "<ピアの名前>"
   ```
 
   `env PATH="$PATH"` を付けて、自分の PATH を渡す。
-  付けないと herdr の PATH で動き、`~/.config/bin` のフックや asdf の node などが見つからない
+  付けないと herdr の PATH で動き、`~/.config/bin` のフックや asdf の node などが見つからない。
+  `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める
 
 - 画面を読む：`herdr-core read <名前> --lines 0`。
   `herdr-core get <名前>` の status が `blocked` なら、人の操作を待っている
@@ -279,10 +281,11 @@ CLI ではタブを window、ペインを block と呼ぶ。
 
   ```bash
   rex window new "<ピアの名前>" -c <リポジトリのパス> --focus=false --env PATH --json \
-    -- <agent>
+    -- env AGENT_NOTIFY_MUTE=1 <agent>
   ```
 
   `--env PATH` を付けて、自分の PATH を渡す。
+  `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める。
   ピアが claude なら、`<agent>` を `claude -n "<ピアの名前>"` にして、`ListAgents` に出る名前をそろえる
 
 - 画面を読む：`rex capture -b <block> --trim --unwrap | tail -n 40`。
@@ -303,10 +306,12 @@ CLI ではタブを window、ペインを block と呼ぶ。
   `spawn` は新しいタブに移るため、最後に自分のペインへ戻る
 
   ```bash
-  pane=$(wezterm cli spawn --cwd <リポジトリのパス> -- <agent>)
+  pane=$(wezterm cli spawn --cwd <リポジトリのパス> -- env AGENT_NOTIFY_MUTE=1 <agent>)
   wezterm cli set-tab-title --pane-id "$pane" "<ピアの名前>"
   wezterm cli activate-pane --pane-id "$WEZTERM_PANE"
   ```
+
+  `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める
 
 - 画面を読む：`wezterm cli get-text --pane-id <pane-id>`。
   ピアの状態は画面から読み取るしかない
