@@ -384,12 +384,14 @@ PR を push したあとやレビューを依頼したあとに待つときは�
 
 ```bash
 herdr-core run --bg --name <名前> --cwd <リポジトリのパス> \
-  env PATH="$PATH" AGENT_NOTIFY_MUTE=1 claude "<依頼>"
+  env PATH="$PATH" AGENT_NOTIFY_MUTE=1 zsh -i -c 'exec "$@"' zsh claude "<依頼>"
 ```
 
 - `herdr-core run --bg` はタブを作らず、自分の子の端末として裏で動かす
 - `env PATH="$PATH"` を付けて、自分の PATH を渡す。
   付けないと herdr の PATH で動き、`~/.config/bin` のフックや asdf の node などが見つからない
+- `zsh -i -c` を挟んで、`~/.config/zsh/autoload/` の環境変数（`ASDF_DATA_DIR`・`XDG_*` など）を読み込ませる。
+  PATH だけを渡すと、asdf が `~/.asdf` を探して `No such plugin: nodejs` で失敗する
 - `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める
 - 裏で動かした端末をあとからタブにするときは、
   `herdr-app do terminal.keep --terminal <端末> --place tab` を使う
@@ -440,11 +442,13 @@ Rex の中で動いているとき（`REX_BLOCK` があるとき）は、ピア�
 `--focus=false` を付け、ユーザーが見ている画面を切り替えない。
 
 ```bash
-rex window new "<名前>" -c <リポジトリのパス> --focus=false --env PATH --json \
+rex window new "<名前>" -c <リポジトリのパス> --focus=false --env PATH --interactive --json \
   -- env AGENT_NOTIFY_MUTE=1 claude -n "<名前>" "<依頼>"
 ```
 
 - `--env PATH` を付けて、自分の PATH を渡す
+- `--interactive` を付けて、`~/.zshrc` が読み込む環境変数（`ASDF_DATA_DIR`・`XDG_*` など）を渡す。
+  PATH だけを渡すと、asdf が `~/.asdf` を探して `No such plugin: nodejs` で失敗する
 - `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める
 - `claude -n` で、`ListAgents` に出るセッション名をタブ名とそろえる
 - `rex new` で別のセッションを作っても、アプリのタブに出るので、画面から隠せはしない

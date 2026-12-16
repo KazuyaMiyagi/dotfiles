@@ -228,12 +228,14 @@ Ghostty にはペインを外から操作する CLI がないため、ピアに�
 
   ```bash
   herdr-core run --bg --name "<ピアの名前>" --cwd <リポジトリのパス> \
-    env PATH="$PATH" AGENT_NOTIFY_MUTE=1 <agent>
+    env PATH="$PATH" AGENT_NOTIFY_MUTE=1 zsh -i -c 'exec "$@"' zsh <agent>
   herdr-core wait "<ピアの名前>"
   ```
 
   `env PATH="$PATH"` を付けて、自分の PATH を渡す。
   付けないと herdr の PATH で動き、`~/.config/bin` のフックや asdf の node などが見つからない。
+  `zsh -i -c` を挟んで、`~/.config/zsh/autoload/` の環境変数（`ASDF_DATA_DIR`・`XDG_*` など）を読み込ませる。
+  PATH だけを渡すと、asdf が `~/.asdf` を探して `No such plugin: nodejs` で失敗する。
   `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める
 
 - 画面を読む：`herdr-core read <名前> --lines 0`。
@@ -280,11 +282,13 @@ CLI ではタブを window、ペインを block と呼ぶ。
   返ってきた JSON の `window_id` と `block_ids[0]` を控える
 
   ```bash
-  rex window new "<ピアの名前>" -c <リポジトリのパス> --focus=false --env PATH --json \
+  rex window new "<ピアの名前>" -c <リポジトリのパス> --focus=false --env PATH --interactive --json \
     -- env AGENT_NOTIFY_MUTE=1 <agent>
   ```
 
   `--env PATH` を付けて、自分の PATH を渡す。
+  `--interactive` を付けて、`~/.zshrc` が読み込む環境変数（`ASDF_DATA_DIR`・`XDG_*` など）を渡す。
+  PATH だけを渡すと、asdf が `~/.asdf` を探して `No such plugin: nodejs` で失敗する。
   `AGENT_NOTIFY_MUTE=1` で、ピアの hook（`agent-osc-notify`）の通知音を止める。
   ピアが claude なら、`<agent>` を `claude -n "<ピアの名前>"` にして、`ListAgents` に出る名前をそろえる
 

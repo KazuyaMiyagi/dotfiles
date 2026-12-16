@@ -275,13 +275,9 @@ function __restart() {
     # ペインの子がエージェントそのものなので、終わるとペインが閉じる。
     # 先に同じ窓へ、古いプロセスの終了を待ってから再開するペインを作っておく。
     # 同じ会話を 2 つのプロセスで同時に開かないよう、終了を待ってから起動する。
-    # asdf で入れた Codex は、~/.zshrc で asdf を読み込まないと起動できない
-    local -a shell_options=()
-    if [[ "${program}" == "codex" ]]; then
-        shell_options=(--interactive)
-    fi
+    # PATH だけを渡すと ~/.zshrc が読み込む ASDF_DATA_DIR などが無く、asdf の node や Codex が動かない
     local new_block
-    new_block="$(rex split -s "${session}" -b "${block}" --focus=false --env PATH "${shell_options[@]}" -c "${cwd:-${HOME}}" --json -- \
+    new_block="$(rex split -s "${session}" -b "${block}" --focus=false --env PATH --interactive -c "${cwd:-${HOME}}" --json -- \
         sh -c 'while kill -0 "$0" 2> /dev/null; do sleep 0.1; done; exec "$@"' "${pid}" "${command[@]}" \
         | jq -r '.block_id // .block_ids[0]')"
     __send_exit "${session}" "${block}" "${pid}" || return 1
