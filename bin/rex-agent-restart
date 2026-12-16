@@ -1,0 +1,455 @@
+#! /usr/bin/env bash
+
+set -e -u -o pipefail
+
+# Rex のペインで動いている Claude Code と Codex を、同じ会話のまま起動し直す。
+# エージェントの更新や、スキル・設定の変更を、開いているセッションに取り込むために使う。
+
+CLAUDE_SESSIONS_DIR="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/sessions"
+readonly CLAUDE_SESSIONS_DIR
+CODEX_HOME="${CODEX_HOME:-${HOME}/.codex}"
+readonly CODEX_HOME
+# 終了を待つ秒数。/exit のあとに後片付けのフックが走るので、少し長めに取る
+EXIT_TIMEOUT="${REX_AGENT_RESTART_EXIT_TIMEOUT:-30}"
+readonly EXIT_TIMEOUT
+CLAUDE_PROMPT_MARK="❯"
+readonly CLAUDE_PROMPT_MARK
+CODEX_PROMPT_MARK="›"
+readonly CODEX_PROMPT_MARK
+CLAUDE_EXIT_DIALOG_TEXT="The following will stop when you exit"
+readonly CLAUDE_EXIT_DIALOG_TEXT
+CODEX_BUSY_TEXT="esc to interrupt"
+readonly CODEX_BUSY_TEXT
+# 起動し直したエージェントが入力を受け付けるまで待つ秒数
+READY_TIMEOUT="${REX_AGENT_RESTART_READY_TIMEOUT:-60}"
+readonly READY_TIMEOUT
+# --all でバックグラウンドのシェルを止めたセッションに、起動し直したあとで送る依頼。
+# 何を戻せばよいかは会話を持っているエージェントにしか分からないので、エージェントに任せる
+RESUME_PROMPT="${REX_AGENT_RESTART_RESUME_PROMPT:-再起動でバックグラウンドのシェルが止まりました。止まった見張りやコマンドのうち、続ける必要があるものを戻してください。}"
+readonly RESUME_PROMPT
+# 引数の並びから resume の後ろの ID を取り出す
+# shellcheck disable=SC2016
+CODEX_RESUMED_ID_FILTER='
+  (index("resume")) as $i
+  | if $i == null then "" else .[$i + 1:] | map(select(startswith("-") | not)) | .[0] // "" end'
+readonly CODEX_RESUMED_ID_FILTER
+
+function usage() {
+    local COMMAND="rex-agent-restart"
+    readonly COMMAND
+    cat <<- HEREDOC
+		Usage: ${COMMAND} [OPTIONS]
+
+		Restart the Claude Code and Codex sessions running in Rex blocks, resuming
+		the same conversations, so that they pick up an update or changed skills.
+
+		Sessions that are working or waiting for an answer, that have background
+		shells running, that have text typed in the prompt, or that run this
+		command are skipped. So are Codex sessions whose conversation cannot be
+		told apart from another one in the same directory.
+
+		Sessions restarted with --all are asked, once they are back, to start again
+		the background work that was stopped.
+
+		Options:
+		  -a, --all          Also restart sessions with background shells (they are stopped)
+		  -b, --block BLOCK  Only restart the session in BLOCK (repeatable)
+		  -n, --dry-run      Print what would be done without doing it
+		  -h, --help         Show this help
+
+		Environment:
+		  REX_AGENT_RESTART_EXIT_TIMEOUT   Seconds to wait for a session to exit (default: 30)
+		  REX_AGENT_RESTART_READY_TIMEOUT  Seconds to wait for a restarted session to be ready (default: 60)
+		  REX_AGENT_RESTART_RESUME_PROMPT  Message sent to sessions whose background shells were stopped
+	HEREDOC
+}
+
+# エージェントが動いているペインを「プログラム セッション ブロック 子プロセス名 PID 作業ディレクトリ」の形で 1 行ずつ出す
+function __agent_blocks() {
+    local session block
+    while IFS= read -r -u 3 session; do
+        while IFS= read -r -u 4 block; do
+            rex block call -s "${session}" -b "${block}" process 2> /dev/null \
+                | jq -r --arg session "${session}" --arg block "${block}" '
+                    (if .foreground.argv0 == "claude" then "claude"
+                     elif .foreground.name == "codex" then "codex"
+                     else empty end) as $program
+                    | [$program, $session, $block, .child.name, (.foreground.pid | tostring), .foreground.cwd] | @tsv' \
+                || true
+        done 4< <(rex block ls -s "${session}" --json | jq -r '.blocks[].block_id')
+    done 3< <(rex ls -q --short=false)
+}
+
+function __argv() {
+    local pid="${1}"
+    # ps は引数の区切りを残さないので、空白を含む引数は分かれてしまう。
+    # エージェントに渡す引数で空白を含むものは使っていないので、そこまでは扱わない
+    ps -ww -o args= -p "${pid}" | tr ' ' '\n' | jq -R . | jq -s -c 'map(select(. != ""))'
+}
+
+# 同じディレクトリの Codex を見分けるために、Codex ごとに「pid cwd 引数で分かる ID」を JSON の配列にする
+function __codex_processes() {
+    local target program session block child pid cwd
+    for target in "${@}"; do
+        IFS=$'\t' read -r program session block child pid cwd <<< "${target}"
+        if [[ "${program}" != "codex" ]]; then
+            continue
+        fi
+        __argv "${pid}" | jq -c --arg pid "${pid}" --arg cwd "${cwd}" "{pid: \$pid, cwd: \$cwd, id: (${CODEX_RESUMED_ID_FILTER})}"
+    done | jq -s -c .
+}
+
+function __codex_session_id() {
+    local pid="${1}" cwd="${2}" argv="${3}" codex_processes="${4}"
+
+    # resume で起動したものは、引数の ID がそのまま今の会話
+    local session_id
+    session_id="$(jq -r "${CODEX_RESUMED_ID_FILTER}" <<< "${argv}")"
+    if [[ -n "${session_id}" ]]; then
+        echo "${session_id}"
+        return 0
+    fi
+
+    # 同じディレクトリに ID の分からない Codex がほかにもあると、どちらの会話か決められない
+    if jq -e --arg cwd "${cwd}" --arg pid "${pid}" \
+        'any(.[]; .cwd == $cwd and .pid != $pid and .id == "")' <<< "${codex_processes}" > /dev/null; then
+        return 0
+    fi
+
+    local state_db
+    state_db="$(find "${CODEX_HOME}" -maxdepth 1 -name 'state_*.sqlite' | sort -V | tail -n 1)"
+    if [[ -z "${state_db}" ]]; then
+        return 0
+    fi
+
+    # 引数で ID の分かるほかの Codex の会話は除く
+    local started_at taken
+    started_at="$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$(LC_ALL=C ps -o lstart= -p "${pid}" | sed 's/ *$//')" +%s)"
+    taken="$(jq -r --arg cwd "${cwd}" \
+        '[.[] | select(.cwd == $cwd and .id != "") | "'"'"'\(.id)'"'"'"] | join(",")' <<< "${codex_processes}")"
+    sqlite3 -readonly "${state_db}" "
+        SELECT id FROM threads
+        WHERE cwd = '${cwd//\'/\'\'}'
+          AND thread_source = 'user'
+          AND archived = 0
+          AND updated_at_ms >= ${started_at}000
+          AND id NOT IN (${taken:-''})
+        ORDER BY updated_at_ms DESC
+        LIMIT 1"
+}
+
+function __resume_command() {
+    local program="${1}" session="${2}" block="${3}" pid="${4}" cwd="${5}" codex_processes="${6}"
+
+    if [[ "${program}" == "claude" ]]; then
+        rex block call -s "${session}" -b "${block}" program_resume_records 2> /dev/null \
+            | jq -c '[.records[] | select(.chosen and .program == "claude")][0].command // empty' \
+            || true
+        return 0
+    fi
+
+    # Codex は Rex に再開のコマンドを知らせないので、会話の ID から組み立てる
+    local argv session_id
+    argv="$(__argv "${pid}")"
+    session_id="$(__codex_session_id "${pid}" "${cwd}" "${argv}" "${codex_processes}")"
+    if [[ -z "${session_id}" ]]; then
+        return 0
+    fi
+    # 1 つ目は実体のパスなので codex に置き換え、resume から後ろは付け直す
+    jq -c --arg id "${session_id}" '
+        (index("resume")) as $i
+        | ["codex"] + (if $i == null then .[1:] else .[1:$i] end) + ["resume", $id]' <<< "${argv}"
+}
+
+function __status() {
+    local program="${1}" session="${2}" block="${3}" pid="${4}"
+
+    if [[ "${program}" == "claude" ]]; then
+        jq -r '.status // empty' "${CLAUDE_SESSIONS_DIR}/${pid}.json" 2> /dev/null || true
+        return 0
+    fi
+
+    # Codex は状態をファイルに残さないので、画面で見分ける
+    if grep -q -F "${CODEX_BUSY_TEXT}" < <(rex capture -s "${session}" -b "${block}" --trim --unwrap 2> /dev/null); then
+        echo "busy"
+    else
+        echo "idle"
+    fi
+}
+
+# 入力欄の行に、薄字（SGR 2）でない文字があるかを見る。薄字は入力の候補で、打ちかけの文ではない
+function __has_typed_text() {
+    local program="${1}" session="${2}" block="${3}"
+    local mark="${CLAUDE_PROMPT_MARK}"
+    if [[ "${program}" == "codex" ]]; then
+        mark="${CODEX_PROMPT_MARK}"
+    fi
+
+    local line
+    line="$(rex capture -s "${session}" -b "${block}" --format vt 2> /dev/null | grep -a -F "${mark}" | tail -n 1 || true)"
+    line="${line#*"${mark}"}"
+    line="${line%$'\r'}"
+
+    local dim=false
+    local sgr_pattern=$'^\e\\[([0-9;]*)m'
+    while [[ -n "${line}" ]]; do
+        if [[ "${line}" =~ ${sgr_pattern} ]]; then
+            if [[ "${BASH_REMATCH[1]}" == "2" ]]; then
+                dim=true
+            fi
+            line="${line#"${BASH_REMATCH[0]}"}"
+        elif [[ "${line}" == [[:space:]]* || "${line}" == $'\u00a0'* ]]; then
+            # Claude Code は入力欄の印の後ろに、改行しない空白（U+00A0）を置く
+            line="${line:1}"
+        else
+            break
+        fi
+    done
+    [[ -n "${line}" && "${dim}" == false ]]
+}
+
+# エージェントから実行されたとき、そのプロセスを終わらせると自分も止まる
+function __is_ancestor() {
+    local pid="${1}"
+    local current="${$}"
+    while [[ -n "${current}" && "${current}" != "1" && "${current}" != "0" ]]; do
+        if [[ "${current}" == "${pid}" ]]; then
+            return 0
+        fi
+        current="$(ps -o ppid= -p "${current}" | tr -d ' ')"
+    done
+    return 1
+}
+
+function __wait_exit() {
+    local pid="${1}"
+    local i
+    for ((i = 0; i < EXIT_TIMEOUT * 10; i++)); do
+        if ! kill -0 "${pid}" &> /dev/null; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+# Claude Code はバックグラウンドのシェルが動いていると、/exit で止めてよいかを聞く。
+# 選ばれている最初の項目（止めて終わる）で答える
+function __send_exit() {
+    local session="${1}" block="${2}" pid="${3}"
+    rex send -s "${session}" -b "${block}" "/exit"
+    # 打ち込んですぐに Enter を送ると、コマンドの候補を選ぶ操作として取られて送られないことがある
+    sleep 0.3
+    rex send-key -s "${session}" -b "${block}" enter
+
+    local i
+    for ((i = 0; i < 30; i++)); do
+        if ! kill -0 "${pid}" &> /dev/null; then
+            return 0
+        fi
+        # 生きているのを確かめてから画面を読むまでに終わると、ペインが閉じて見つからなくなる
+        if grep -q -F "${CLAUDE_EXIT_DIALOG_TEXT}" < <(rex capture -s "${session}" -b "${block}" --trim --unwrap 2> /dev/null); then
+            rex send-key -s "${session}" -b "${block}" enter
+            break
+        fi
+        sleep 0.1
+    done
+    __wait_exit "${pid}"
+}
+
+function __restart() {
+    local program="${1}" session="${2}" block="${3}" child="${4}" pid="${5}" cwd="${6}" command_json="${7}"
+    local -a command
+    mapfile -t command < <(jq -r '.[]' <<< "${command_json}")
+
+    if [[ "${child}" == "login" ]]; then
+        # シェルの上で動いているので、終わったあとのシェルに再開のコマンドを打ち込む
+        __send_exit "${session}" "${block}" "${pid}" || return 1
+        # Rex の記録はエイリアスが足した引数も含むので、エイリアスを通すと同じ引数が増えていく
+        rex send -s "${session}" -b "${block}" "command $(printf '%q ' "${command[@]}")"
+        rex send-key -s "${session}" -b "${block}" enter
+        echo "${block}"
+        return 0
+    fi
+
+    # ペインの子がエージェントそのものなので、終わるとペインが閉じる。
+    # 先に同じ窓へ、古いプロセスの終了を待ってから再開するペインを作っておく。
+    # 同じ会話を 2 つのプロセスで同時に開かないよう、終了を待ってから起動する。
+    # asdf で入れた Codex は、~/.zshrc で asdf を読み込まないと起動できない
+    local -a shell_options=()
+    if [[ "${program}" == "codex" ]]; then
+        shell_options=(--interactive)
+    fi
+    local new_block
+    new_block="$(rex split -s "${session}" -b "${block}" --focus=false --env PATH "${shell_options[@]}" -c "${cwd:-${HOME}}" --json -- \
+        sh -c 'while kill -0 "$0" 2> /dev/null; do sleep 0.1; done; exec "$@"' "${pid}" "${command[@]}" \
+        | jq -r '.block_id // .block_ids[0]')"
+    __send_exit "${session}" "${block}" "${pid}" || return 1
+    echo "${new_block}"
+}
+
+# 起動し直したエージェントが入力を受け付けるようになるまで待つ
+function __wait_ready() {
+    local program="${1}" session="${2}" block="${3}"
+    local mark="${CLAUDE_PROMPT_MARK}"
+    if [[ "${program}" == "codex" ]]; then
+        mark="${CODEX_PROMPT_MARK}"
+    fi
+    local i pid
+    for ((i = 0; i < READY_TIMEOUT * 2; i++)); do
+        sleep 0.5
+        pid="$(rex block call -s "${session}" -b "${block}" process 2> /dev/null \
+            | jq -r --arg program "${program}" '
+                select((.foreground.argv0 == "claude" and $program == "claude")
+                    or (.foreground.name == "codex" and $program == "codex"))
+                | .foreground.pid' || true)"
+        if [[ -z "${pid}" ]]; then
+            continue
+        fi
+        if [[ "$(__status "${program}" "${session}" "${block}" "${pid}")" == "idle" ]] \
+            && grep -q -F "${mark}" < <(rex capture -s "${session}" -b "${block}" --trim --unwrap 2> /dev/null); then
+            return 0
+        fi
+    done
+    return 1
+}
+
+function __send_resume_prompt() {
+    local program="${1}" session="${2}" block="${3}"
+    __wait_ready "${program}" "${session}" "${block}" || return 1
+    rex send -s "${session}" -b "${block}" "${RESUME_PROMPT}"
+    sleep 0.3
+    rex send-key -s "${session}" -b "${block}" enter
+}
+
+function __selected() {
+    local block="${1}"
+    shift
+    if [[ "${#}" -eq 0 ]]; then
+        return 0
+    fi
+    local selected
+    for selected in "${@}"; do
+        if [[ "${block}" == "${selected}" || "${block}" == "block:${selected}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+function rex_agent_restart() {
+    local all=false
+    local dry_run=false
+    local -a blocks=()
+
+    while [[ "${#}" -gt 0 ]]; do
+        case "${1}" in
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            -a | --all)
+                all=true
+                shift
+                ;;
+            -b | --block)
+                if [[ "${#}" -lt 2 ]]; then
+                    usage >&2
+                    exit 1
+                fi
+                blocks+=("${2}")
+                shift 2
+                ;;
+            -n | --dry-run)
+                dry_run=true
+                shift
+                ;;
+            -*)
+                echo "Error: unknown option: ${1}" >&2
+                exit 1
+                ;;
+            *)
+                usage >&2
+                exit 1
+                ;;
+        esac
+    done
+
+    # 探しながら再起動すると、再開のために作ったペインまで対象に拾うので、先に集めきる
+    local -a targets
+    mapfile -t targets < <(__agent_blocks)
+    local codex_processes
+    codex_processes="$(__codex_processes "${targets[@]}")"
+
+    local restarted=0 skipped=0 failed=0
+    local target program session block child pid cwd
+    for target in "${targets[@]}"; do
+        IFS=$'\t' read -r program session block child pid cwd <<< "${target}"
+        if ! __selected "${block}" "${blocks[@]}"; then
+            continue
+        fi
+
+        local name=""
+        if [[ "${program}" == "claude" ]]; then
+            name="$(jq -r '.name // .sessionId // empty' "${CLAUDE_SESSIONS_DIR}/${pid}.json" 2> /dev/null || true)"
+        fi
+        local label="${program}: ${name:-${cwd/#"${HOME}"/\~}}"
+
+        local status command_json reason=""
+        status="$(__status "${program}" "${session}" "${block}" "${pid}")"
+        command_json="$(__resume_command "${program}" "${session}" "${block}" "${pid}" "${cwd}" "${codex_processes}")"
+        if ! kill -0 "${pid}" &> /dev/null; then
+            reason="it is no longer running"
+        elif __is_ancestor "${pid}"; then
+            reason="it runs this command"
+        elif [[ -z "${command_json}" ]]; then
+            reason="its conversation cannot be found"
+        elif [[ "${status}" == "shell" && "${all}" == false ]]; then
+            reason="background shells are running (use --all to restart anyway)"
+        elif [[ "${status}" != "idle" && "${status}" != "shell" ]]; then
+            # waiting は確認のダイアログを出している。/exit を送ると、それがダイアログへの答えになる
+            reason="it is ${status:-in an unknown state}"
+        elif __has_typed_text "${program}" "${session}" "${block}"; then
+            reason="text is typed in the prompt"
+        fi
+
+        if [[ -n "${reason}" ]]; then
+            echo "Skip: ${label}: ${reason}"
+            skipped=$((skipped + 1))
+            continue
+        fi
+
+        if [[ "${dry_run}" == true ]]; then
+            echo "Would restart: ${label}: $(jq -r 'join(" ")' <<< "${command_json}")"
+            restarted=$((restarted + 1))
+            continue
+        fi
+
+        local new_block
+        if ! new_block="$(__restart "${program}" "${session}" "${block}" "${child}" "${pid}" "${cwd}" "${command_json}")"; then
+            echo "Error: ${label}: did not exit within ${EXIT_TIMEOUT}s" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        echo "Restarted: ${label}"
+        restarted=$((restarted + 1))
+
+        if [[ "${status}" == "shell" ]]; then
+            if __send_resume_prompt "${program}" "${session}" "${new_block}"; then
+                echo "Asked to resume background work: ${label}"
+            else
+                echo "Error: ${label}: not ready within ${READY_TIMEOUT}s, so it was not asked to resume background work" >&2
+                failed=$((failed + 1))
+            fi
+        fi
+    done
+
+    local verb="restarted"
+    if [[ "${dry_run}" == true ]]; then
+        verb="to restart"
+    fi
+    echo "${restarted} ${verb}, ${skipped} skipped, ${failed} failed"
+    [[ "${failed}" -eq 0 ]]
+}
+
+rex_agent_restart "${@}"
