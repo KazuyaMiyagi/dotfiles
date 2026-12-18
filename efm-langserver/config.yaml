@@ -97,9 +97,9 @@ tools:
     lint-formats:
       - "%f:%l:%c: %m"
 
-  jactionlint: &jactionlint
-    prefix: jactionlint
-    lint-command: 'case "${INPUT}" in */.github/workflows/*|*/action.yml|*/action.yaml|*/.github/dependabot.yml|*/.github/dependabot.yaml) jactionlint --oneline "${INPUT}" ;; esac'
+  arbitre: &arbitre
+    prefix: arbitre
+    lint-command: 'case "${INPUT}" in */.github/workflows/*|*/action.yml|*/action.yaml|*/.github/dependabot.yml|*/.github/dependabot.yaml) arbitre --oneline "${INPUT}" ;; esac'
     lint-stdin: true
     lint-formats:
       - "%f:%l:%c: %m"
@@ -158,7 +158,7 @@ languages:
 
   yaml:
     - <<: *actionlint
-    - <<: *jactionlint
+    - <<: *arbitre
 
   gitcommit:
     - <<: *commitlint

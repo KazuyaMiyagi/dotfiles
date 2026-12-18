@@ -661,11 +661,11 @@ terraform fmt -recursive
 ### ファイル変更時のリンティング
 
 GitHub Actions のファイル（ワークフロー・composite action・`dependabot.yml`）を変更した場合、
-コミット前に actionlint と jactionlint を実行してエラー・警告がないことを確認する。
+コミット前に actionlint と arbitre を実行してエラー・警告がないことを確認する。
 
 ```bash
 actionlint
-jactionlint
+arbitre
 ```
 
 どちらも引数なしでリポジトリを走査する。
@@ -673,7 +673,7 @@ jactionlint
 - actionlint は `.github/workflows/` 配下だけを見る。
   ワークフロー専用のため、composite action の `action.yml` など
   ワークフロー以外のファイルには実行しない（ワークフローとして解釈され誤検知になる）
-- jactionlint は actionlint のフォークで、ワークフローに加えて
+- arbitre は actionlint の検査を引き継いだリンターで、ワークフローに加えて
   composite action・`dependabot.yml`・`.github/workflows/actions.lock` も見る。
   actionlint の検査に加えて、セキュリティやポリシーの検査もする
 
