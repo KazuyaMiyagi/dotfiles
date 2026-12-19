@@ -7,5 +7,6 @@
   "trustedcasks": [
     "https://github.com/jdx/arbitre/arbitre",
     "terraform-linters/tap/tflint"
-  ]
+  ],
+  "trustedtaps": ["https://github.com/jdx/arbitre"]
 }

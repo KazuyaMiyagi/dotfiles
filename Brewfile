@@ -113,7 +113,7 @@ cask "wezterm@nightly"
 cask "xmind"
 go "github.com/KazuyaMiyagi/list-versions/cmd/list-versions"
 tap "fujiwara/tap"
-tap "jdx/arbitre", "https://github.com/jdx/arbitre"
+tap "jdx/arbitre", "https://github.com/jdx/arbitre", trusted: true
 tap "k1low/tap", "https://github.com/k1LoW/homebrew-tap"
 tap "kayac/tap"
 tap "terraform-linters/tap"
