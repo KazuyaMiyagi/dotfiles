@@ -54,6 +54,7 @@ function usage() {
 		Options:
 		  -a, --all          Also restart sessions with background shells (they are stopped)
 		  -b, --block BLOCK  Only restart the session in BLOCK (repeatable)
+		  -m, --model MODEL  Restart Claude Code sessions with MODEL (Codex sessions keep theirs)
 		  -n, --dry-run      Print what would be done without doing it
 		  -h, --help         Show this help
 
@@ -159,6 +160,18 @@ function __resume_command() {
     jq -c --arg id "${session_id}" '
         (index("resume")) as $i
         | ["codex"] + (if $i == null then .[1:] else .[1:$i] end) + ["resume", $id]' <<< "${argv}"
+}
+
+# --resume は /model で選んだモデルを引き継がないことがあるので、起動の引数で渡す
+function __with_model() {
+    local model="${1}"
+    jq -c --arg model "${model}" '
+        . as $argv
+        | [range(length) as $i
+            | select($argv[$i] != "--model" and ($i == 0 or $argv[$i - 1] != "--model")
+                and ($argv[$i] | startswith("--model=") | not))
+            | $argv[$i]]
+        + ["--model", $model]'
 }
 
 function __status() {
@@ -336,6 +349,7 @@ function __selected() {
 function rex_agent_restart() {
     local all=false
     local dry_run=false
+    local model=""
     local -a blocks=()
 
     while [[ "${#}" -gt 0 ]]; do
@@ -354,6 +368,14 @@ function rex_agent_restart() {
                     exit 1
                 fi
                 blocks+=("${2}")
+                shift 2
+                ;;
+            -m | --model)
+                if [[ "${#}" -lt 2 || -z "${2}" ]]; then
+                    usage >&2
+                    exit 1
+                fi
+                model="${2}"
                 shift 2
                 ;;
             -n | --dry-run)
@@ -394,6 +416,9 @@ function rex_agent_restart() {
         local status command_json reason=""
         status="$(__status "${program}" "${session}" "${block}" "${pid}")"
         command_json="$(__resume_command "${program}" "${session}" "${block}" "${pid}" "${cwd}" "${codex_processes}")"
+        if [[ -n "${model}" && "${program}" == "claude" && -n "${command_json}" ]]; then
+            command_json="$(__with_model "${model}" <<< "${command_json}")"
+        fi
         if ! kill -0 "${pid}" &> /dev/null; then
             reason="it is no longer running"
         elif __is_ancestor "${pid}"; then
