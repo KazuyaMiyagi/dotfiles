@@ -15,7 +15,7 @@ function repos_status() {
         output=""
 
         stash_output="$(git stash pop 2>&1)"
-        if [[ "${stash_output}" != "No stash entries found." ]]; then
+        if [[ "${stash_output}" != "No stash entries found." && "${stash_output}" != "stash エントリは見つかりません。" ]]; then
             output="${output}${stash_output}"$'\n'
         fi
 
