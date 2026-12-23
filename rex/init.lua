@@ -1,3 +1,5 @@
+rex.bind("ctrl+m", "pane.send_key", { key = "enter" })
+
 rex.bind("ctrl+z>c",       "client.tab.new")
 rex.bind("ctrl+z>n",       "client.tab.next")
 rex.bind("ctrl+z>p",       "client.tab.previous")
